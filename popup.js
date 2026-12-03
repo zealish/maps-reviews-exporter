@@ -63,22 +63,31 @@ function scraperSource() {
       found: 0,
       total: 0,
       note: "",
+      diagnostics: "",
     };
 
+    // Selectors are intentionally multi-fallback: Google rotates the
+    // hashed class names every few weeks, but the semantic anchors
+    // (data-review-id, jsname, role) survive far longer.
     const SELECTORS = {
-      card: "div.jftiEf",
+      card: "div.jftiEf, div[data-review-id]",
       cardAlt: "div[data-review-id]",
-      name: ".d4r55",
-      text: ".wiI7pd, span[jsname='bN97Pc']",
-      date: ".rsqaWe",
-      rating: "span.kvMYJc, span[aria-label*='out of 5'], span[aria-label*='bintang']",
-      more: "button.w8nwRe.kyuRq, button.kyuRq",
-      likes: ".pkWtMe",
-      photos: ".Tya61d",
+      name: ".d4r55, div[class*='d4r55'], span[class*='d4r55']",
+      text: ".wiI7pd, span[jsname='bN97Pc'], [class*='wiI7pd']",
+      date: ".rsqaWe, span[class*='rsqaWe']",
+      rating:
+        "span.kvMYJc, span[class*='kvMYJc'], span[aria-label*='out of 5'], span[aria-label*='de 5'], span[aria-label*='bintang'], span[role='img'][aria-label*='star']",
+      more: "button.w8nwRe, button.kyuRq, button[aria-label*='More'], button[jsaction*='review.expandReview']",
+      likes: ".pkWtMe, span[class*='pkWtMe']",
+      photos: ".Tya61d, button[class*='Tya61d'], [data-photo-index]",
       profile: "button.WEBjve[data-href], button[data-href]",
-      localGuide: ".RfnDt",
-      feed: "div[role='feed'], div.m6QErb.DxyBCb.kA9KIf",
+      localGuide: ".RfnDt, div[class*='RfnDt']",
+      feed: "div[role='feed'], div.m6QErb.DxyBCb.kA9KIf, div[class*='m6QErb'][class*='DxyBCb']",
     };
+
+    // Localized "you have reached the end of the list" markers.
+    const END_MARKERS =
+      /(you've reached the end of the list|end of the list|no more reviews|semua ulasan telah ditampilkan|tidak ada ulasan lagi|vous avez atteint la fin|has llegado al final|das ende der liste|конец списка|akhir daftar)/i;
 
     function sleep(ms) {
       return new Promise((r) => setTimeout(r, ms));
@@ -392,13 +401,18 @@ function scraperSource() {
         }
 
         const feed = findFeed();
+        let heightBefore = 0;
         if (feed) {
+          heightBefore = feed.scrollHeight;
           feed.scrollTop = feed.scrollHeight;
         } else {
+          heightBefore = document.body.scrollHeight;
           window.scrollTo(0, document.body.scrollHeight);
         }
 
         await sleep(delay);
+
+        const heightAfter = feed ? feed.scrollHeight : document.body.scrollHeight;
 
         if (added === 0) {
           stagnantRounds++;
@@ -406,9 +420,21 @@ function scraperSource() {
           stagnantRounds = 0;
         }
 
-        // no progress for 3 consecutive gentle scrolls = end of feed
-        if (stagnantRounds >= 3) {
+        // Explicit localized end-of-list marker beats any heuristic.
+        const tailText = norm((feed || document.body).innerText || "").slice(-400);
+        if (END_MARKERS.test(tailText)) {
+          OUT.note = "end of feed (marker)";
+          break;
+        }
+
+        // no new reviews AND the container stopped growing = end of feed
+        if (stagnantRounds >= 3 && heightAfter === heightBefore) {
           OUT.note = "end of feed";
+          break;
+        }
+
+        if (stagnantRounds >= 8) {
+          OUT.note = "end of feed (no growth)";
           break;
         }
 
@@ -423,6 +449,20 @@ function scraperSource() {
       OUT.phase = "done";
       OUT.ready = true;
       OUT.found = OUT.reviews.length;
+
+      // If nothing was captured, leave a short DOM breadcrumb so the popup
+      // (and the user) can tell selector breakage from "place has no reviews".
+      if (!OUT.reviews.length) {
+        const feed = findFeed();
+        const scope = feed || document.querySelector("div[role='main']") || document.body;
+        OUT.diagnostics =
+          "cards=" +
+          reviewCards() +
+          " feed=" +
+          (feed ? "yes" : "no") +
+          " text=" +
+          norm((scope.innerText || "").slice(0, 220));
+      }
       return OUT;
     }
 
@@ -543,6 +583,74 @@ function buildCsv(reviews, place, exportedAt) {
   // BOM supaya Excel detect UTF-8
   return "\uFEFF" + lines.join("\r\n") + "\r\n";
 }
+
+function buildJson(reviews, place, exportedAt) {
+  const rows = (reviews || []).map((r) => ({
+    review_id: r.id || "",
+    reviewer_name: r.name || "",
+    profile_link: r.profile || "",
+    local_guide_info: r.localGuide || "",
+    rating: r.rating === "" || r.rating == null ? null : Number(String(r.rating).replace(",", ".")),
+    review_text: r.text || "",
+    review_date: r.date || "",
+    review_date_iso: relToDate(r.date || ""),
+    likes: r.likes === "" || r.likes == null ? null : Number(String(r.likes).replace(/[^\d]/g, "")) || 0,
+    photo_count: Number(r.photos) || 0,
+    owner_reply: r.ownerReply || "",
+    owner_reply_date: r.ownerReplyDate || "",
+  }));
+  const payload = {
+    generator: "Maps Reviews Exporter",
+    exported_at: exportedAt,
+    place: place
+      ? {
+          name: place.name || "",
+          url: place.url || "",
+          rating: place.rating || "",
+          total_reviews: place.reviewCount || "",
+        }
+      : null,
+    review_count: rows.length,
+    reviews: rows,
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+/**
+ * Client-side filtering — scraping stays exhaustive, filters only shape the file.
+ * keyword supports comma-separated OR terms and `-term` exclusions.
+ */
+function applyFilters(reviews, opts = {}) {
+  const minStars = Number(opts.minStars) || 0;
+  const textOnly = !!opts.textOnly;
+  const raw = String(opts.keyword || "").trim();
+  const include = [];
+  const exclude = [];
+  if (raw) {
+    for (const part of raw
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)) {
+      if (part.startsWith("-") && part.length > 1) exclude.push(part.slice(1));
+      else include.push(part);
+    }
+  }
+  return (reviews || []).filter((r) => {
+    if (minStars > 0) {
+      const v = parseFloat(String(r.rating).replace(",", "."));
+      if (isNaN(v) || v < minStars) return false;
+    }
+    const text = String(r.text || "");
+    if (textOnly && !text.trim()) return false;
+    if (include.length || exclude.length) {
+      const hay = (text + " " + String(r.name || "")).toLowerCase();
+      if (exclude.some((t) => hay.includes(t))) return false;
+      if (include.length && !include.some((t) => hay.includes(t))) return false;
+    }
+    return true;
+  });
+}
+
 
 function relToDate(rel, ref = new Date()) {
   // "2 weeks ago", "3 bulan yang lalu", "il y a 2 mois", "hace 3 días",
@@ -719,8 +827,9 @@ async function startExport(fmt) {
 
   const btnCsv = $("btnCsv");
   const btnXls = $("btnXls");
+  const btnJson = $("btnJson");
   const btnStop = $("btnStop");
-  btnCsv.disabled = btnXls.disabled = true;
+  btnCsv.disabled = btnXls.disabled = btnJson.disabled = true;
   btnStop.style.display = "block";
   setStatus("Checking page…");
   setProgress(5);
@@ -740,6 +849,13 @@ async function startExport(fmt) {
       delay: parseInt($("delay").value, 10) || 1200,
       withPhotos: $("withPhotos").value === "1",
     };
+
+    const filters = {
+      minStars: parseInt($("minStars").value, 10) || 0,
+      textOnly: $("textOnly").value === "1",
+      keyword: $("keyword").value || "",
+    };
+    savePrefs(opts, filters);
 
     await chrome.scripting.executeScript({
       target: { tabId: tab.id },
@@ -771,20 +887,40 @@ async function startExport(fmt) {
       });
     }
 
-    const reviews = st.reviews || [];
-    if (!reviews.length) {
-      setStatus("No reviews found. Pastikan halaman tempat terbuka dan Anda sudah sign in Google.", "error");
+    const scraped = st.reviews || [];
+    if (!scraped.length) {
+      const extra = st.diagnostics ? `\nDiagnostics: ${st.diagnostics}` : "";
+      setStatus(
+        "No reviews found. Pastikan halaman tempat terbuka dan Anda sudah sign in Google." + extra,
+        "error"
+      );
       setProgress(null);
       return;
     }
 
-    setStatus(`Building ${fmt === "csv" ? "CSV" : "Excel"} file…`);
+    const reviews = applyFilters(scraped, filters);
+    const filterNote =
+      reviews.length !== scraped.length
+        ? ` — filtered ${scraped.length - reviews.length} of ${scraped.length}`
+        : "";
+
+    if (!reviews.length) {
+      setStatus(`Semua ${scraped.length} review tersaring oleh filter. Longgarkan filter lalu coba lagi.`, "error");
+      setProgress(null);
+      return;
+    }
+
+    const fmtLabel = fmt === "csv" ? "CSV" : fmt === "json" ? "JSON" : "Excel";
+    setStatus(`Building ${fmtLabel} file…`);
     const exportedAt = new Date().toISOString();
     const place = st.place;
 
     if (fmt === "csv") {
       const csv = buildCsv(reviews, place, exportedAt);
       downloadBlob(new TextEncoder().encode(csv), "text/csv;charset=utf-8", fileName(place, "csv"));
+    } else if (fmt === "json") {
+      const json = buildJson(reviews, place, exportedAt);
+      downloadBlob(new TextEncoder().encode(json), "application/json;charset=utf-8", fileName(place, "json"));
     } else {
       const bytes = buildXlsx(reviews, place, exportedAt);
       downloadBlob(
@@ -796,7 +932,7 @@ async function startExport(fmt) {
 
     setProgress(100);
     setStatus(
-      `✓ Exported ${reviews.length} reviews (${st.note || "done"}) — ${place ? place.name : ""}`,
+      `✓ Exported ${reviews.length} reviews (${st.note || "done"})${filterNote} — ${place ? place.name : ""}`,
       "ok"
     );
   } catch (e) {
@@ -804,7 +940,7 @@ async function startExport(fmt) {
     setProgress(null);
   } finally {
     busy = false;
-    $("btnCsv").disabled = $("btnXls").disabled = false;
+    $("btnCsv").disabled = $("btnXls").disabled = $("btnJson").disabled = false;
     $("btnStop").style.display = "none";
   }
 }
@@ -819,6 +955,41 @@ async function stopExport() {
     });
   } catch {}
   setStatus("Stopping after current scroll…");
+}
+
+/* ------------------------------------------------------------------ */
+/* Preferences (persisted locally, never sent anywhere)               */
+/* ------------------------------------------------------------------ */
+
+const PREF_KEY = "mre.prefs";
+
+function selectSet(id, value) {
+  const el = $(id);
+  if (!el) return;
+  const v = String(value);
+  if (Array.from(el.options || []).some((o) => o.value === v)) el.value = v;
+}
+
+async function loadPrefs() {
+  if (!chrome.storage || !chrome.storage.local) return;
+  try {
+    const got = await chrome.storage.local.get(PREF_KEY);
+    const p = got && got[PREF_KEY];
+    if (!p) return;
+    if (p.maxReviews != null) $("maxReviews").value = String(p.maxReviews);
+    if (p.delay != null) selectSet("delay", p.delay);
+    if (p.withPhotos != null) selectSet("withPhotos", p.withPhotos ? "1" : "0");
+    if (p.minStars != null) selectSet("minStars", p.minStars);
+    if (p.textOnly != null) selectSet("textOnly", p.textOnly ? "1" : "0");
+    if (p.keyword != null) $("keyword").value = String(p.keyword);
+  } catch {}
+}
+
+function savePrefs(opts, filters) {
+  if (!chrome.storage || !chrome.storage.local) return;
+  try {
+    chrome.storage.local.set({ [PREF_KEY]: Object.assign({}, opts, filters) });
+  } catch {}
 }
 
 /* ------------------------------------------------------------------ */
@@ -842,7 +1013,7 @@ async function init() {
     } else {
       $("placeName").textContent = "Not on Google Maps";
       $("placeMeta").textContent = "Open a business on Google Maps, then click Export.";
-      $("btnCsv").disabled = $("btnXls").disabled = true;
+      $("btnCsv").disabled = $("btnXls").disabled = $("btnJson").disabled = true;
     }
   } catch (e) {
     $("placeMeta").textContent = "Cannot read tab: " + e.message;
@@ -851,5 +1022,6 @@ async function init() {
 
 $("btnCsv").addEventListener("click", () => startExport("csv"));
 $("btnXls").addEventListener("click", () => startExport("xlsx"));
+$("btnJson").addEventListener("click", () => startExport("json"));
 $("btnStop").addEventListener("click", stopExport);
-init();
+loadPrefs().then(init);

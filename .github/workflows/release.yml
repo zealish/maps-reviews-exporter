@@ -34,6 +34,9 @@ jobs:
       - name: Unit tests (CSV, dates, RFC4180)
         run: node tests/test_csv.js
 
+      - name: Unit tests (filters, JSON writer)
+        run: node tests/test_filters.js
+
       - name: Excel builder test
         run: node tests/test_xlsx.js
 

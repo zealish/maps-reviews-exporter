@@ -46,7 +46,7 @@
   .row:last-of-type { border-bottom: none; }
   .row label { font-size: 12.5px; }
   .hint { font-size: 10.5px; color: #80868b; margin-top: 2px; }
-  select, input[type="number"] {
+  select, input[type="number"], input[type="text"] {
     width: 96px;
     padding: 5px 6px;
     border: 1px solid #dadce0;
@@ -54,6 +54,7 @@
     font-size: 12px;
     background: #fff;
   }
+  input[type="text"] { width: 128px; }
   .btns { display: flex; gap: 8px; margin-top: 14px; }
   button {
     flex: 1;
@@ -69,6 +70,7 @@
   button:disabled { opacity: .5; cursor: not-allowed; }
   .btn-csv { background: #1a73e8; color: #fff; }
   .btn-xls { background: #0f9d58; color: #fff; }
+  .btn-json { background: #5f6368; color: #fff; flex: 0 0 74px; }
   .btn-stop { background: #d93025; color: #fff; margin-top: 8px; display: none; }
   .status {
     margin-top: 12px;
@@ -138,9 +140,44 @@
     </select>
   </div>
 
+  <div class="row">
+    <div>
+      <label>Minimum stars</label>
+      <div class="hint">Drop lower-rated reviews from the file</div>
+    </div>
+    <select id="minStars">
+      <option value="0" selected>All</option>
+      <option value="5">5 only</option>
+      <option value="4">4+</option>
+      <option value="3">3+</option>
+      <option value="2">2+</option>
+      <option value="1">1+</option>
+    </select>
+  </div>
+
+  <div class="row">
+    <div>
+      <label>Reviews with text only</label>
+      <div class="hint">Skip star-only ratings</div>
+    </div>
+    <select id="textOnly">
+      <option value="0" selected>No</option>
+      <option value="1">Yes</option>
+    </select>
+  </div>
+
+  <div class="row">
+    <div>
+      <label>Keyword filter</label>
+      <div class="hint">Comma = OR · prefix a term with - to exclude</div>
+    </div>
+    <input type="text" id="keyword" placeholder="kopi, -parkir" />
+  </div>
+
   <div class="btns">
     <button class="btn-csv" id="btnCsv">Export CSV</button>
     <button class="btn-xls" id="btnXls">Export Excel</button>
+    <button class="btn-json" id="btnJson">JSON</button>
   </div>
   <button class="btn-stop" id="btnStop">■ Stop</button>
 

@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "Maps Reviews Exporter: Unlimited CSV & Excel Export",
   "short_name": "Maps Reviews Exporter",
-  "version": "0.2.1",
-  "description": "Export Google Maps reviews from the place you have open to CSV or Excel. Stars, text, dates, owner replies and photos. Runs locally in your browser, no login, no limits.",
+  "version": "0.3.0",
+  "description": "Export Google Maps reviews from the place you have open to CSV, Excel or JSON. Stars, text, dates, owner replies and photos — plus rating/keyword filters. Runs locally in your browser, no login, no limits.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -20,7 +20,8 @@
   "permissions": [
     "activeTab",
     "scripting",
-    "downloads"
+    "downloads",
+    "storage"
   ],
   "host_permissions": [
     "https://www.google.com/*",
